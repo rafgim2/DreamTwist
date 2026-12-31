@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <!-- Meta viewport sin restricciones de rotación -->
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <meta name="theme-color" content="#10171c">
   <title>DreamTwist: toca archivos MIDI en tu dispositivo</title>
 <link rel="canonical" href="https://rafgim2.github.io/DreamTwist/">
 <meta name="description" content="Abre un archivo MIDI en el navegador y haz sonar las notas de la obra de forma interactiva con DreamTwist, de Rafael Gimeno.">
@@ -14,116 +15,232 @@
   <script src="https://cdn.jsdelivr.net/gh/gasman/jasmid@master/midifile.js"></script>
   <script src="https://unpkg.com/soundfont-player/dist/soundfont-player.js"></script>
   <style>
-    body {
-      background-color: #DA70D6; /* Morado Orquídea */
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      height: 100vh;
-      margin: 0;
+    :root {
+      color-scheme: dark;
+      --bg: #10171c;
+      --panel: #1a2228;
+      --surface: #223139;
+      --fg: #f2ece0;
+      --muted: #c2c6c3;
+      --gold: #d8b98b;
+      --red: #b74e49;
+      --line: #d8b98b38;
     }
-    /* Contenedor central */
+    * { box-sizing: border-box; }
+    html { background: var(--bg); scrollbar-color: #b69c73 var(--bg); }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100svh;
+      padding: clamp(14px, 3vw, 36px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: var(--fg);
+      background-color: var(--bg);
+      background-image: radial-gradient(ellipse at 87% 2%, #33434b90 0, transparent 47%),
+        radial-gradient(ellipse at 12% 90%, #7d443516 0, transparent 35%);
+      transition: background-color .25s ease;
+    }
     #container {
+      position: relative;
+      isolation: isolate;
       text-align: center;
-      border: 6px solid blue;
-      padding: 30px;
-      background-color: #DA70D6;
-      color: white;
-      width: 350px;
-      box-sizing: border-box;
+      width: min(100%, 520px);
+      min-width: 0;
+      margin: auto;
+      padding: clamp(22px, 4vw, 36px);
+      color: var(--fg);
+      background: linear-gradient(140deg, #263239a8, transparent 68%), var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px 12px 38px 12px;
+      box-shadow: 0 12px 38px #0005;
+    }
+    #container::before {
+      content: "";
+      position: absolute;
+      inset: 0 auto auto 24px;
+      height: 2px;
+      width: min(44%, 190px);
+      background: linear-gradient(90deg, var(--gold), var(--red), transparent);
+      pointer-events: none;
+    }
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--gold);
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: .16em;
+      text-transform: uppercase;
     }
     h1 {
+      font: normal clamp(30px, 8vw, 47px)/1.07 Georgia, "Times New Roman", serif;
+      letter-spacing: -.045em;
       margin: 0;
-      font-size: 3em;
+      overflow-wrap: anywhere;
+      color: var(--fg);
     }
     #copyright {
-      margin-top: 5px;
-      font-size: 0.9em;
+      margin: 9px 0 19px;
+      font-size: 12px;
+      color: var(--muted);
     }
-    /* Estilo para el logo con marco azul */
-    #logo {
-      display: block;
-      margin: 20px auto;
-      max-width: 80%;
-      filter: drop-shadow(0 0 2px blue);
+    #copyright a:hover { color: var(--gold) !important; }
+    .dream-thread {
+      width: 100%;
+      height: 1px;
+      margin: 0 0 18px;
+      background: linear-gradient(90deg, var(--line), var(--gold), var(--red), var(--line));
+      opacity: .8;
+    }
+    button, select, .button, #loadButton { font: inherit; }
+    button, #loadButton {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: .45em;
+      cursor: pointer;
+      border: 1px solid var(--line);
+      border-radius: 99px;
+      padding: 11px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      min-height: 44px;
+      transition: background-color .2s, color .2s, border-color .2s, box-shadow .2s;
+    }
+    #loadButton {
+      position: relative;
+      width: 100%;
+      color: var(--fg);
+      background: #d8b98b0a;
+    }
+    #loadButton:hover { background: #d8b98b20; border-color: var(--gold); }
+    #midiFile {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: 0;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    button:focus-visible, select:focus-visible, #loadButton:focus-within, a:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 3px;
     }
     #buttons {
-      margin-top: 20px;
       display: flex;
       flex-direction: column;
-      gap: 15px;
-      align-items: center;
+      align-items: stretch;
+      gap: 12px;
+      width: 100%;
     }
-    .button {
-      padding: 10px 20px;
-      font-size: 1em;
-      border: none;
-      border-radius: 5px;
-      cursor: pointer;
+    #sampleSongsContainer {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      text-align: left;
+      width: 100%;
+      min-width: 0;
     }
-    /* Botón de cargar: azul por defecto */
-    #loadButton {
-      background-color: blue;
-      color: white;
+    #sampleSongsContainer label, #sensitivityContainer label {
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: .10em;
+      text-transform: uppercase;
     }
-    /* Botón de empezar: verde por defecto */
-    #startButton {
-      background-color: green;
-      color: white;
+    select {
+      color: var(--fg);
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 14px;
+      min-height: 44px;
+      max-width: 100%;
     }
-    /* Cuando el botón está activo (iniciado) se pondrá rojo */
-    #startButton.active {
-      background-color: red;
-    }
-    /* Ocultar input de archivo */
-    #midiFile {
-      display: none;
-    }
-    /* Estilo para el nombre del archivo */
+    select option { color: var(--fg); background: var(--bg); }
+    #sampleSongs { width: 100%; }
     #fileName {
-      margin-top: 0px;
+      min-width: 0;
+      margin: 0;
+      text-align: center;
       font-style: italic;
-      color: white;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--muted);
+      overflow-wrap: anywhere;
     }
-    /* Estilo para el selector de sensibilidad */
+    #fileName:empty { display: none; }
+    @media (max-width: 420px) {
+      body { padding: 12px; }
+      #container { padding: 19px 16px; }
+      #copyright { margin-bottom: 15px; }
+      .dream-thread { margin-bottom: 15px; }
+      select { font-size: 16px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before { transition: none !important; }
+    }
+    #logo {
+      display: block;
+      margin: 2px auto 23px;
+      max-width: min(90%, 230px);
+      max-height: 190px;
+      object-fit: contain;
+      filter: grayscale(1) sepia(.85) saturate(.72) drop-shadow(0 6px 12px #0006);
+    }
+    #startButton {
+      color: var(--bg);
+      background: var(--gold);
+      border-color: var(--gold);
+      box-shadow: 0 5px 17px #d8b98b16;
+    }
+    #startButton:not(.active):hover { background: var(--fg); }
+    #startButton.active {
+      background: #963f3c;
+      border-color: #cf7069;
+      color: #fff;
+    }
+    #startButton.active:hover { background: #b74e49; }
     #sensitivityContainer {
       display: flex;
-      flex-direction: row;
       align-items: center;
-      gap: 5px;
+      justify-content: space-between;
+      width: 100%;
+      gap: 10px;
+      border-top: 1px solid var(--line);
+      padding-top: 12px;
+      margin-top: 2px;
     }
-    #sensitivitySelector {
-      padding: 5px;
-      font-size: 1em;
-      border-radius: 5px;
-      border: none;
+    #sensitivitySelector { width: 43%; min-width: 92px; }
+    @media (max-height: 650px) {
+      #logo { max-height: 110px; margin-bottom: 14px; }
+      #container { padding-block: 18px; }
+      #buttons { gap: 9px; }
     }
-    /* Selector de canciones de muestra */
-  #sampleSongsContainer {
-  margin-top: 10px;
-  display: flex;            
-  flex-direction: column;   /* uno debajo del otro */
-  align-items: center;      /* centrado horizontal */
-  gap: 5px;                 
-  width: 100%;              
-}
-    #sampleSongs {
-  padding: 5px;
-  font-size: 0.8em;
-  border-radius: 5px;
-  border: none;
-  text-align: center;         /* Centra el texto en navegadores que lo soporten */
-  text-align-last: center;    /* Centra la opción seleccionada */
-  -moz-text-align-last: center; /* Para Firefox */
-}
+    @media (orientation: landscape) and (max-height: 560px) {
+      #container { width: min(100%, 720px); }
+      #logo { max-height: 76px; }
+      #buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; }
+      #sampleSongsContainer { grid-column: 2; grid-row: 1 / span 2; }
+      #fileName { grid-row: 2; grid-column: 1; }
+      #startButton { grid-row: 3; grid-column: 1; }
+      #sensitivityContainer { grid-row: 3; grid-column: 2; border-top: 0; padding-top: 0; margin-top: 0; }
+    }
   </style>
 </head>
 <body>
   <div id="container">
+    <p class="eyebrow">PIANO DREAM APPS · INTERPRETACIÓN GESTUAL</p>
     <h1>DreamTwist</h1>
     <div id="copyright">
       <a href="https://www.youtube.com/@rafgim" target="_blank" style="color: inherit; text-decoration: none;">© By Rafael Gimeno</a>
     </div>
+    <div class="dream-thread" aria-hidden="true"></div>
     <!-- Logo centrado. Se usa la dirección raw del archivo -->
     <img id="logo" src="https://raw.githubusercontent.com/rafgim2/DreamTwist/main/Logo%203%20Dreamtwist.png" alt="Logo DreamTwist">
     <div id="buttons">
