@@ -9,8 +9,6 @@
 <link rel="canonical" href="https://rafgim2.github.io/DreamTwist/">
 <meta name="description" content="Abre un archivo MIDI en el navegador y haz sonar las notas de la obra de forma interactiva con DreamTwist, de Rafael Gimeno.">
   <!-- Scripts MIDI y soundfont -->
-  <script src="https://cdn.jsdelivr.net/npm/webmidiapishim"></script>
-  <script src="https://cdn.jsdelivr.net/npm/webmidi@2"></script>
   <script src="https://cdn.jsdelivr.net/gh/gasman/jasmid@master/stream.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/gasman/jasmid@master/midifile.js"></script>
   <script src="https://unpkg.com/soundfont-player/dist/soundfont-player.js"></script>
@@ -231,6 +229,20 @@
       #startButton { grid-row: 3; grid-column: 1; }
       #sensitivityContainer { grid-row: 3; grid-column: 2; border-top: 0; padding-top: 0; margin-top: 0; }
     }
+
+    #appStatus, .usage-help {
+      margin: 12px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.4;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+    .usage-help { margin: 0 0 13px; }
+    #appStatus:empty { display: none; }
+    #appStatus[data-state="error"], #fileName[data-state="error"] { color: #ffb5a8; font-style: normal; }
+    #appStatus[data-state="ready"] { color: #a4d8c0; }
+    button:disabled { opacity: .58; cursor: not-allowed; box-shadow: none !important; }
   </style>
 </head>
 <body>
@@ -243,6 +255,7 @@
     <div class="dream-thread" aria-hidden="true"></div>
     <!-- Logo centrado. Se usa la dirección raw del archivo -->
     <img id="logo" src="https://raw.githubusercontent.com/rafgim2/DreamTwist/main/Logo%203%20Dreamtwist.png" alt="Logo DreamTwist">
+    <p class="usage-help">Carga una obra MIDI o elige una de muestra. Gira la muñeca para interpretar las notas.</p>
     <div id="buttons">
       <label for="midiFile" id="loadButton" class="button">
         Cargar Archivo MIDI
@@ -268,7 +281,7 @@
         </select>
       </div>
       <!-- Elemento para mostrar el nombre del archivo -->
-      <div id="fileName"></div>
+      <div id="fileName" role="status" aria-live="polite"></div>
       <button id="startButton" class="button">Empezar</button>
       <!-- Selector de sensibilidad -->
       <div id="sensitivityContainer">
@@ -280,219 +293,316 @@
         </select>
       </div>
     </div>
+    <p id="appStatus" role="status" aria-live="polite"></p>
   </div>
 
   <script>
-    // Variable para controlar si la detección de movimiento está activa
-    let started = false;
-    
-    // VARIABLES PARA LAS NOTAS MIDI
-    var notesToPlay = [];
-    var currentNoteIndex = 0;
-    
-    // CONFIGURACIÓN DEL AUDIO
-    var audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    var pianoInstrument = null;
-    if (window.Soundfont && typeof window.Soundfont.instrument === 'function') {
-      window.Soundfont.instrument(audioContext, 'acoustic_grand_piano')
-        .then(function(piano) {
-          pianoInstrument = piano;
-          console.log("Instrumento de piano cargado.");
-        })
-        .catch(function(error) {
-          console.error("Error al cargar el instrumento:", error);
-        });
-    } else {
-      console.error("No se encontró el método instrument en Soundfont.");
+    // Carga de partituras: nunca sustituir una obra válida por una petición antigua o fallida.
+    const midiFile = document.getElementById('midiFile');
+    const sampleSongs = document.getElementById('sampleSongs');
+    const fileNameEl = document.getElementById('fileName');
+    const appStatus = document.getElementById('appStatus');
+    let notesToPlay = [], currentNoteIndex = 0;
+    let activeFileName = '', fileLoading = false, fileRequestId = 0, fileAbort = null;
+
+    function setStatus(message, state = 'normal') {
+      appStatus.textContent = message;
+      appStatus.dataset.state = state;
     }
-    
-    // Duración por defecto de las notas
-    var noteDuration = 1.0;
-    var defaultMidiNote = 60; // C4
-    
-    // Función para convertir número MIDI a nota (ej. "C4")
+    function fileMessage(message, state = 'normal') {
+      fileNameEl.textContent = message;
+      fileNameEl.dataset.state = state;
+    }
+    function beginFileLoad(name) {
+      fileRequestId++;
+      if (fileAbort) fileAbort.abort();
+      fileAbort = null;
+      fileLoading = true;
+      pauseForFileChange();
+      fileMessage('Cargando «' + name + '»…');
+      return fileRequestId;
+    }
+    function extractNotesFromMidi(midi) {
+      if (!midi || !Array.isArray(midi.tracks)) throw Error('MIDI inválido');
+      const notes = [];
+      for (const track of midi.tracks) {
+        let absoluteTime = 0;
+        for (const event of track) {
+          absoluteTime += Number(event.deltaTime) || 0;
+          // NoteOn con velocidad cero equivale a NoteOff, no a otra nota.
+          if (event.subtype === 'noteOn' && event.velocity !== 0 &&
+              Number.isInteger(event.noteNumber) && event.noteNumber >= 0 && event.noteNumber <= 127) {
+            notes.push({ noteNumber: event.noteNumber, time: absoluteTime });
+          }
+        }
+      }
+      if (!notes.length) throw Error('No hay notas reproducibles');
+      return notes.sort((a, b) => a.time - b.time);
+    }
+    function readMidi(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(reader.error || Error('Archivo ilegible'));
+        reader.onload = () => {
+          try {
+            let raw = reader.result;
+            if (raw instanceof ArrayBuffer) {
+              const bytes = new Uint8Array(raw);
+              raw = '';
+              for (let i = 0; i < bytes.length; i += 32768) {
+                raw += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+              }
+            }
+            resolve(extractNotesFromMidi(new MidiFile(raw)));
+          } catch (error) { reject(error); }
+        };
+        reader.readAsArrayBuffer(blob);
+      });
+    }
+    function finishFileLoad(id, notes, name, sampleValue) {
+      if (id !== fileRequestId) return;
+      notesToPlay = notes;
+      currentNoteIndex = 0;
+      activeFileName = name;
+      fileLoading = false;
+      sampleSongs.value = sampleValue || '';
+      fileMessage(name);
+      onFileLoadDone();
+    }
+    function failFileLoad(id, error) {
+      if (id !== fileRequestId) return;
+      fileLoading = false;
+      sampleSongs.value = [...sampleSongs.options].some(option => option.value === activeFileName)
+        ? activeFileName : '';
+      fileMessage('No se pudo cargar el MIDI.' + (activeFileName
+        ? ' Se conserva «' + activeFileName + '».' : ' Selecciona otro archivo.'), 'error');
+      onFileLoadDone();
+    }
+    midiFile.addEventListener('change', async function() {
+      const file = this.files && this.files[0];
+      if (!file) return;
+      this.value = ''; // permite volver a cargar el mismo archivo tras corregirlo
+      const id = beginFileLoad(file.name);
+      try { finishFileLoad(id, await readMidi(file), file.name, ''); }
+      catch (error) { failFileLoad(id, error); }
+    });
+    async function loadMidiFromUrl(name) {
+      const id = beginFileLoad(name);
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      fileAbort = controller;
+      const timeout = controller ? setTimeout(() => controller.abort(), 20000) : 0;
+      try {
+        const url = 'https://raw.githubusercontent.com/rafgim2/DreamTwist/main/' + encodeURIComponent(name);
+        const response = await fetch(url, controller ? {signal: controller.signal} : undefined);
+        if (!response.ok) throw Error('HTTP ' + response.status);
+        finishFileLoad(id, await readMidi(await response.blob()), name, name);
+      } catch (error) { failFileLoad(id, error); }
+      finally {
+        clearTimeout(timeout);
+        if (id === fileRequestId) fileAbort = null;
+      }
+    }
+    sampleSongs.addEventListener('change', function() {
+      if (this.value) loadMidiFromUrl(this.value);
+    });
+
+    let audioContext = null, pianoInstrument = null, pianoPromise = null;
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    function ensureContext() {
+      if (!AudioCtor) return null;
+      if (!audioContext || audioContext.state === 'closed') {
+        try {
+          audioContext = new AudioCtor();
+          pianoInstrument = null;
+          pianoPromise = null;
+          configureAudio();
+        } catch (e) { audioContext = null; }
+      }
+      return audioContext;
+    }
+    function loadInstrument() {
+      const context = ensureContext();
+      if (!context || !window.Soundfont || typeof window.Soundfont.instrument !== 'function') {
+        setStatus('El sonido de piano no está disponible en este navegador.', 'error');
+        return Promise.resolve(false);
+      }
+      if (pianoInstrument) return Promise.resolve(true);
+      if (pianoPromise) return pianoPromise;
+      setStatus('Preparando el sonido de piano…');
+      pianoPromise = Promise.resolve().then(() => window.Soundfont.instrument(context,
+        'acoustic_grand_piano'))
+        .then(instrument => {
+          if (context !== audioContext) return false;
+          pianoInstrument = instrument;
+          setStatus('Listo. Pulsa Empezar y gira tu muñeca.', 'ready');
+          return true;
+        }).catch(() => {
+          if (context === audioContext) setStatus('No se pudo cargar el piano. Vuelve a intentarlo.', 'error');
+          return false;
+        }).finally(() => { if (context === audioContext) pianoPromise = null; });
+      return pianoPromise;
+    }
+    async function activateAudio() {
+      const context = ensureContext();
+      if (!context) {
+        setStatus('Audio no disponible. Prueba otro navegador.', 'error');
+        return false;
+      }
+      // resume() debe invocarse directamente dentro del gesto del usuario (incluido iOS).
+      let resume;
+      try { resume = context.state === 'running' ? Promise.resolve() : context.resume(); }
+      catch (e) { resume = Promise.reject(e); }
+      try {
+        const [, loaded] = await Promise.all([resume, loadInstrument()]);
+        if (!loaded || context.state !== 'running') {
+          if (loaded) setStatus('El sonido está en pausa. Vuelve a intentarlo.', 'error');
+          return false;
+        }
+        return true;
+      } catch (error) {
+        setStatus('No fue posible activar el audio. Vuelve a intentarlo.', 'error');
+        return false;
+      }
+    }
     function midiNoteToNoteName(midi) {
-      var octave = Math.floor(midi / 12) - 1;
-      var noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+      const octave = Math.floor(midi / 12) - 1;
+      const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
       return noteNames[midi % 12] + octave;
     }
-    
-    // Función para reproducir nota usando soundfont-player.
-    function playPianoNote(volume, midiNote) {
-      if (pianoInstrument) {
-        var noteName = midiNoteToNoteName(midiNote);
-        pianoInstrument.play(noteName, audioContext.currentTime, { gain: volume, duration: noteDuration });
-        console.log("Nota reproducida:", noteName, "volumen:", volume);
-      } else {
-        console.warn("El instrumento aún no se ha cargado.");
-      }
+    // El índice solo avanza cuando el gesto realmente se ha podido reproducir.
+    function currentGroup() {
+      if (!notesToPlay.length) return { notes: [{noteNumber: 60}], end: 0 };
+      let end = currentNoteIndex + 1;
+      while (end < notesToPlay.length &&
+             Math.abs(notesToPlay[end].time - notesToPlay[currentNoteIndex].time) < 0.001) end++;
+      return { notes: notesToPlay.slice(currentNoteIndex, end), end };
     }
-    
-    // --- CARGA DEL ARCHIVO MIDI ---
-    document.getElementById('midiFile').addEventListener('change', function(e) {
-      // Actualizar nombre del archivo
-      document.getElementById('fileName').textContent = e.target.files[0].name;
-      var reader = new FileReader();
-      reader.onload = function(e) {
-        try {
-          var midi = new MidiFile(e.target.result);
-          extractNotesFromMidi(midi);
-        } catch (error) {
-          console.error("Error al parsear el archivo MIDI:", error);
-        }
-      };
-      reader.readAsBinaryString(e.target.files[0]);
-    });
-    
-    // Función para cargar un MIDI desde una URL
-    function loadMidiFromUrl(url, fileName) {
-      fetch(url)
-        .then(response => response.arrayBuffer())
-        .then(data => {
-          var reader = new FileReader();
-          reader.onload = function(e) {
-            try {
-              var midi = new MidiFile(e.target.result);
-              extractNotesFromMidi(midi);
-            } catch (error) {
-              console.error("Error al parsear el archivo MIDI:", error);
-            }
-          };
-          reader.readAsBinaryString(new Blob([data]));
-          // Actualizar nombre del archivo
-          document.getElementById('fileName').textContent = fileName;
-        })
-        .catch(error => console.error("Error al cargar el MIDI:", error));
-    }
-    
-    // Cargar MIDI por defecto
-    function loadDefaultMidi() {
-      // Cambia aquí la URL raw y el nombre si quieres otro MIDI por defecto
-      const defaultMidiUrl = "https://raw.githubusercontent.com/rafgim2/DreamTwist/main/Beethoven Para Elisa.mid";
-      const defaultFileName = "Beethoven Para Elisa.mid";
-      loadMidiFromUrl(defaultMidiUrl, defaultFileName);
-    }
-    
-    // Extraer notas del archivo MIDI
-    function extractNotesFromMidi(midi) {
-      notesToPlay = [];
-      currentNoteIndex = 0;
-      var absoluteTime = 0;
-      midi.tracks.forEach(track => {
-        absoluteTime = 0;
-        track.forEach(event => {
-          if (event.deltaTime) {
-            absoluteTime += event.deltaTime;
-          }
-          if (event.subtype === 'noteOn') {
-            notesToPlay.push({
-              noteNumber: event.noteNumber,
-              velocity: event.velocity,
-              channel: event.channel,
-              time: absoluteTime
-            });
-          }
-        });
-      });
-      notesToPlay.sort((a, b) => a.time - b.time);
-      console.log("Notas MIDI extraídas:", notesToPlay);
-    }
-    
-    // --- EVENTO PARA EL SELECTOR DE CANCIONES DE MUESTRA ---
-    document.getElementById('sampleSongs').addEventListener('change', function() {
-      if (this.value) {
-        const fileName = this.value;
-        // Asegúrate de que en tu repositorio se llamen igual, con espacios si es el caso
-        const url = "https://raw.githubusercontent.com/rafgim2/DreamTwist/main/" + encodeURIComponent(fileName);
-        loadMidiFromUrl(url, fileName);
-      }
-    });
-    
-    // --- EVENTO PARA EL BOTÓN "EMPEZAR" ---
-    document.getElementById('startButton').addEventListener('click', function() {
-      if (!started) {
-        // Reiniciar la reproducción al pulsar "Empezar"
-        currentNoteIndex = 0;
-        started = true;
-        this.classList.add('active');
-        this.textContent = "Parar";
-        console.log("Detección iniciada.");
-      } else {
-        started = false;
-        this.classList.remove('active');
-        this.textContent = "Empezar";
-        console.log("Detección detenida manualmente.");
-      }
-    });
-    
-    // --- EVENTO PARA CAMBIAR LA SENSIBILIDAD ---
-    var sensitivitySelector = document.getElementById('sensitivitySelector');
-    sensitivitySelector.addEventListener('change', function() {
-      gyroMinInterval = parseInt(this.value);
-      console.log("Sensibilidad actualizada a:", gyroMinInterval, "ms");
-    });
-    
-    // --- CONTROL POR GIRO (Devicemotion) ---
-    var gyroThreshold = 300;    // Umbral en grados/segundo para detectar movimiento
-    var gyroMinInterval = 120;  // Intervalo mínimo entre disparos (ms)
-    var lastGyroNoteTime = 0;
-    var groupThreshold = 0.001; // Tolerancia para agrupar eventos "noteOn"
-    var gyroMax = 200;          // Valor máximo para el mapeo del volumen
 
-    function handleMotion(event) {
-      if (!started) return;
-      var rotation = event.rotationRate;
-      if (rotation) {
-        var alpha = rotation.alpha || 0;
-        var beta = rotation.beta || 0;
-        // Calcular la magnitud a partir de alpha y beta
-        var magnitude = Math.sqrt(alpha * alpha + beta * beta);
-        var now = Date.now();
-        // Procesar el evento si se supera el umbral y se respeta el intervalo
-        if (magnitude > gyroThreshold && (now - lastGyroNoteTime) > gyroMinInterval) {
-          var volume = 1.0;
-          
-          if (notesToPlay.length > 0) {
-            var groupEnd = currentNoteIndex + 1;
-            while (groupEnd < notesToPlay.length &&
-                   Math.abs(notesToPlay[groupEnd].time - notesToPlay[currentNoteIndex].time) < groupThreshold) {
-              groupEnd++;
-            }
-            for (var i = currentNoteIndex; i < groupEnd; i++) {
-              playPianoNote(volume, notesToPlay[i].noteNumber);
-            }
-            currentNoteIndex = groupEnd;
-            if (currentNoteIndex >= notesToPlay.length) {
-              started = false;
-              document.getElementById('startButton').classList.remove('active');
-              document.getElementById('startButton').textContent = "Empezar";
-              console.log("Reproducción completada.");
-            }
-          } else {
-            playPianoNote(volume, defaultMidiNote);
-          }
-          lastGyroNoteTime = now;
+    const startButton = document.getElementById('startButton');
+    const sensitivitySelector = document.getElementById('sensitivitySelector');
+    let started = false, pendingStart = false, startEpoch = 0;
+    let gyroMinInterval = Number(sensitivitySelector.value) || 140;
+    const gyroThreshold = 300;
+    let lastGyroNoteTime = -Infinity, motionTimer = 0, motionSeen = false;
+
+    function configureAudio() {
+      const context = audioContext;
+      if (context.addEventListener) context.addEventListener('statechange', () => {
+        if (context === audioContext && context.state !== 'running' && started) {
+          stopMotion('Audio en pausa. Pulsa Empezar para reactivarlo.');
         }
-      }
+      });
     }
-    
-    if (window.DeviceMotionEvent) {
-      window.addEventListener('devicemotion', handleMotion);
-    } else {
-      console.log("DeviceMotionEvent no es soportado en este dispositivo.");
+    function updateStartButton() {
+      startButton.disabled = pendingStart || fileLoading;
+      startButton.classList.toggle('active', started);
+      startButton.textContent = pendingStart ? 'Preparando…' : started ? 'Parar' : 'Empezar';
+      startButton.setAttribute('aria-pressed', String(started));
     }
-    
-    // Reanudar AudioContext tras interacción del usuario
-    document.addEventListener('click', function() {
-      if (audioContext.state === 'suspended') {
-        audioContext.resume().then(() => {
-          console.log("AudioContext reanudado");
-        });
+    function stopMotion(message) {
+      started = false;
+      pendingStart = false;
+      startEpoch++;
+      clearTimeout(motionTimer);
+      updateStartButton();
+      if (message) setStatus(message);
+    }
+    function pauseForFileChange() {
+      stopMotion();
+    }
+    function onFileLoadDone() {
+      updateStartButton();
+    }
+
+    async function requestMotion() {
+      const API = window.DeviceMotionEvent;
+      if (!API) return false;
+      if (typeof API.requestPermission !== 'function') return true;
+      // Safari/iPadOS necesita una petición directa desde la pulsación.
+      try { return (await API.requestPermission()) === 'granted'; }
+      catch (_) { return false; }
+    }
+    startButton.addEventListener('click', async function() {
+      if (started) { stopMotion('Interpretación en pausa.'); return; }
+      if (pendingStart || fileLoading) return;
+      const epoch = ++startEpoch;
+      pendingStart = true;
+      updateStartButton();
+      // Sin await previo: ambas operaciones deben conservar la activación del usuario.
+      const permissionPromise = requestMotion();
+      const audioPromise = activateAudio();
+      const [motionAllowed, audioReady] = await Promise.all([permissionPromise, audioPromise]);
+      if (epoch !== startEpoch) return;
+      pendingStart = false;
+      if (!motionAllowed) {
+        setStatus(window.DeviceMotionEvent
+          ? 'No hay permiso para el movimiento. Permítelo en tu navegador y vuelve a pulsar Empezar.'
+          : 'El sensor de movimiento no está disponible. Prueba en un móvil o iPad compatible.', 'error');
+        updateStartButton();
+        return;
       }
+      if (!audioReady) { updateStartButton(); return; }
+      currentNoteIndex = 0;
+      lastGyroNoteTime = -Infinity;
+      motionSeen = false;
+      started = true;
+      setStatus('En marcha: gira la muñeca para interpretar.', 'ready');
+      updateStartButton();
+      motionTimer = setTimeout(() => {
+        if (started && !motionSeen) {
+          setStatus('Esperando al sensor. Gira el dispositivo o revisa los permisos de movimiento.', 'error');
+        }
+      }, 3500);
     });
-    
-    // Al cargar la página se carga el MIDI por defecto
-    window.addEventListener('load', loadDefaultMidi);
+
+    sensitivitySelector.addEventListener('change', function() {
+      gyroMinInterval = Number(this.value) || 140;
+    });
+    function handleMotion(event) {
+      if (!started || fileLoading) return;
+      const rotation = event.rotationRate;
+      if (!rotation) return;
+      const rates = [rotation.alpha, rotation.beta, rotation.gamma];
+      if (!rates.some(Number.isFinite)) return;
+      if (!motionSeen) {
+        motionSeen = true;
+        clearTimeout(motionTimer);
+        setStatus('En marcha: gira la muñeca para interpretar.', 'ready');
+      }
+      // Las tres componentes conservan el gesto si se cambia la orientación del móvil.
+      const magnitude = Math.hypot(...rates.map(value => Number.isFinite(value) ? value : 0));
+      const now = performance.now();
+      if (magnitude <= gyroThreshold || now - lastGyroNoteTime <= gyroMinInterval) return;
+      if (!pianoInstrument || !audioContext || audioContext.state !== 'running') {
+        stopMotion('El audio está en pausa. Pulsa Empezar para reactivarlo.');
+        return;
+      }
+      const group = currentGroup();
+      try {
+        for (const note of group.notes) {
+          pianoInstrument.play(midiNoteToNoteName(note.noteNumber), audioContext.currentTime,
+            {gain: 1.0, duration: 1.0});
+        }
+      } catch (error) {
+        stopMotion('No se pudo reproducir el piano. Pulsa Empezar para reintentarlo.');
+        return;
+      }
+      currentNoteIndex = group.end;
+      lastGyroNoteTime = now;
+      if (notesToPlay.length && currentNoteIndex >= notesToPlay.length) {
+        stopMotion('Interpretación finalizada. Puedes volver a empezar.');
+      }
+    }
+    if (window.DeviceMotionEvent) window.addEventListener('devicemotion', handleMotion);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && (started || pendingStart)) stopMotion('Interpretación en pausa.');
+    });
+    window.addEventListener('pagehide', () => stopMotion());
+
+    // El piano se precarga; el navegador lo desbloquea con el primer gesto.
+    loadInstrument();
+    if (!fileRequestId) loadMidiFromUrl('Beethoven Para Elisa.mid');
+    updateStartButton();
   </script>
 </body>
 </html>
